@@ -181,7 +181,8 @@ def chunk_pages(
         # the *raw* text, not the stashed text. A slide that is nothing
         # but one big formula collapses to a ~5-token placeholder after
         # stashing and would have been dropped here pre-fix.
-        if len(enc.encode(page.text)) < min_tokens:
+        has_figure_reference = "[asset fig_" in page.text
+        if len(enc.encode(page.text)) < min_tokens and not has_figure_reference:
             continue
 
         stashed_text, formulas = _stash_block_formulas(page.text)

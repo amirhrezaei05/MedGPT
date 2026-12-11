@@ -778,6 +778,14 @@ class NoteRequest(BaseModel):
     user_lang: Literal["zh", "en"] | None = None
 
 
+class PamphletRequest(BaseModel):
+    """Generate a multimodal, exam-focused Markdown study pamphlet."""
+    model_config = {"extra": "forbid"}
+    course_id: ReqCourseId
+    topic: str | None = Field(None, max_length=500)
+    user_lang: Literal["zh", "en"] | None = None
+
+
 class NoteFullCourseRequest(BaseModel):
     """Request body for POST /api/notes/full-course/stream.
 
@@ -1535,6 +1543,51 @@ async def generate_notes(req: NoteRequest):
     # so the frontend can populate CodeMirror + the PDF compile endpoint.
     session_log.append(req.course_id, "generation", {"kind": "notes", "topic": req.topic})
     return data
+
+
+@app.post("/api/pamphlet", tags=["skills"], summary="Generate an exam-focused pamphlet with figures and knowledge graph")
+async def generate_pamphlet(req: PamphletRequest):
+    # The pamphlet includes the existing course KG. Build it through the
+    # established mindmap path when missing/corrupt instead of emitting an
+    # empty graph section for courses ingested before KG extraction finished.
+    kg_path = config.ARTIFACTS_DIR / "courses" / req.course_id / "knowledge_graph.json"
+    try:
+        graph_data = json.loads(kg_path.read_text(encoding="utf-8"))
+        graph_ready = bool(graph_data.get("nodes"))
+    except (OSError, json.JSONDecodeError, AttributeError):
+        graph_ready = False
+    if not graph_ready:
+        await get_mindmap(req.course_id)
+
+    result = await orchestrator.run_skill("pamphlet_generator", {
+        "course_id": req.course_id,
+        "topic": req.topic,
+        "user_lang": req.user_lang,
+    })
+    if not result.success:
+        raise HTTPException(status_code=502, detail=result.error or "pamphlet generation failed")
+    session_log.append(req.course_id, "generation", {
+        "kind": "pamphlet", "topic": req.topic,
+        "sources_used": result.data.get("sources_used", 0),
+    })
+    return {**result.data, "output_path": result.output_path}
+
+
+@app.get("/api/courses/{course_id}/figures/{document_id}/{asset_id}", tags=["courses"], summary="Serve an extracted document figure")
+async def get_course_figure(course_id: str, document_id: str, asset_id: str):
+    from nano_notebooklm.ingest.multimodal import FigureRegistry
+
+    try:
+        registry = FigureRegistry(config.ARTIFACTS_DIR)
+        asset = registry.get_asset(course_id, document_id, asset_id)
+        if asset is None:
+            raise HTTPException(status_code=404, detail="figure_not_found")
+        path = registry.asset_file_path(course_id, asset)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="figure_not_found")
+        return FileResponse(path, media_type=asset.mime_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="figure_not_found") from exc
 
 
 @app.post("/api/quiz", tags=["skills"], summary="Generate a practice quiz")

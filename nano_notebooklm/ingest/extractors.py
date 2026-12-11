@@ -23,7 +23,9 @@ def extract_pdf(filepath: str) -> list[PageInfo]:
         for page_num in range(len(doc)):
             page = doc[page_num]
             text = page.get_text().strip()
-            if text and len(text) > 30:
+            # Keep image-only and figure-dominant pages. The ingestion layer
+            # adds persistent figure references before chunking.
+            if (text and len(text) > 30) or page.get_images(full=True):
                 pages.append(PageInfo(
                     text=text,
                     page=page_num + 1,

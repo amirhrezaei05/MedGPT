@@ -470,6 +470,7 @@ function App() {
   const [realMindmap, setRealMindmap] = useState(null);
   const [examAnalysis, setExamAnalysis] = useState(null);
   const [reportData, setReportData] = useState(null);
+  const [pamphletData, setPamphletData] = useState(null);
   // 2026-05-20: masteryData state retired — UI consumers (topbar ◎ icon,
   // SkillsDashboard card) were removed once Exam Prep covered the loop.
   // Backend /api/mastery + mastery_tracker still live but have no frontend
@@ -1457,12 +1458,16 @@ function App() {
         const data = { content: (final && final.content) || partial };
         setReportData(data);
         saveCached(activeCourse, "report", data);
+      } else if (kind === "pamphlet") {
+        const data = await API.generatePamphlet(activeCourse, null, userLang);
+        setPamphletData(data);
       }
-      setMode("notes");
+      setMode(kind === "pamphlet" ? "skills" : "notes");
       await API.appendSessionLog(activeCourse, "generation", { kind }).catch(() => {});
     } catch (e) {
       if (kind === "exam-analysis") setExamAnalysis({ error: e.message });
       if (kind === "report") setReportData({ error: e.message });
+      if (kind === "pamphlet") setPamphletData({ error: e.message });
     }
     setStreaming(false);
   }
@@ -1960,6 +1965,7 @@ function App() {
           <button className="icon-btn" title="Build Knowledge Graph" onClick={handleGenerateMindmap} disabled={streaming}>🧠</button>
           <button className="icon-btn" title="Exam Analysis" onClick={() => handleSkillEntry("exam-analysis")} disabled={streaming}>⌁</button>
           <button className="icon-btn" title="Course Report" onClick={() => handleSkillEntry("report")} disabled={streaming}>▤</button>
+          <button className="icon-btn" title="Generate Exam Pamphlet" onClick={() => handleSkillEntry("pamphlet")} disabled={streaming}>▧</button>
           {/* Mastery Dashboard icon 2026-05-20 retired: superseded by ★ Exam
               Prep tab. Backend mastery_tracker + /api/mastery still wired
               server-side; the frontend state, GET call, and SkillsDashboard
@@ -2178,6 +2184,7 @@ function App() {
               activeCourse={activeCourse}
               examAnalysis={examAnalysis}
               reportData={reportData}
+              pamphletData={pamphletData}
               streaming={streaming}
               onRun={handleSkillEntry}
               onPractice={(topic) => handleGenerateQuiz(topic)}
@@ -3724,7 +3731,7 @@ function RealQuizView({ questions, activeCourse, onRegenerate, regenerating }) {
   );
 }
 
-function SkillsDashboard({ activeCourse, examAnalysis, reportData, streaming, onRun, onPractice }) {
+function SkillsDashboard({ activeCourse, examAnalysis, reportData, pamphletData, streaming, onRun, onPractice }) {
   // 2026-05-20: Mastery card retired (the 2026-05-12 transition note above
   // said "retire once Exam Prep covers everything" — that's now). Backend
   // mastery_tracker + /api/mastery still wired; SkillsDashboard simply
@@ -3733,6 +3740,7 @@ function SkillsDashboard({ activeCourse, examAnalysis, reportData, streaming, on
   const cards = [
     { id: "exam-analysis", title: "Exam Analysis", data: examAnalysis },
     { id: "report", title: "Course Report", data: reportData },
+    { id: "pamphlet", title: "Exam Pamphlet", data: pamphletData },
   ];
   return (
     <div className="reader-body" style={{ padding: "28px 40px" }}>
@@ -3746,6 +3754,17 @@ function SkillsDashboard({ activeCourse, examAnalysis, reportData, streaming, on
                   <span className="legacy-pill mono" title="See Exam Prep tab for the up-to-date mastery loop">legacy</span>
                 )}
               </h3>
+              {card.id === "pamphlet" && card.data && card.data.content && (
+                <button className="btn ghost" onClick={() => {
+                  const blob = new Blob([card.data.content], { type: "text/markdown;charset=utf-8" });
+                  const url = URL.createObjectURL(blob);
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = `${activeCourse || "course"}-exam-pamphlet.md`;
+                  link.click();
+                  URL.revokeObjectURL(url);
+                }}>Download .md</button>
+              )}
               <button className="btn ghost" disabled={!activeCourse || streaming} onClick={() => onRun(card.id)}>Run</button>
             </div>
             {card.legacyHint && (

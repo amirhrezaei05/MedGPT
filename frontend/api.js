@@ -184,6 +184,13 @@ const API = {
     return _stream("/report/stream", body, onEvent);
   },
 
+  async generatePamphlet(courseId, topic = null, userLang = null) {
+    const body = { course_id: courseId };
+    if (topic) body.topic = topic;
+    if (userLang) body.user_lang = userLang;
+    return _post("/pamphlet", body);
+  },
+
   async analyzeExam(courseId) {
     return _post("/exam-analysis", { course_id: courseId });
   },

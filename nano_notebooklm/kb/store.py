@@ -450,6 +450,7 @@ class KBStore:
                 try:
                     pages: list[PageInfo] | None = None
                     extracted_in_loop = False
+                    figure_positions: list[dict] = []
                     if engine == "mineru" and filepath.suffix.lower() == ".pdf":
                         pages = mineru_batch_results.get(str(filepath.resolve()))
                         file_type = FileType.PDF
@@ -473,6 +474,79 @@ class KBStore:
                     if pages is None:
                         pages, file_type = extract_file(filepath, engine=engine, lang=lang)
                         extracted_in_loop = True
+
+                    # Keep PDF figures as original assets and add compact,
+                    # page-linked figure context to the searchable text. This
+                    # works with both PyMuPDF and MinerU text extraction.
+                    if filepath.suffix.lower() == ".pdf":
+                        try:
+                            from nano_notebooklm.ingest.multimodal import (
+                                FigureRegistry,
+                                extract_pdf_figures,
+                            )
+
+                            doc_id = sha256_file(filepath)[:16]
+                            registry = FigureRegistry(self.artifacts_dir)
+                            figure_lines: dict[int, list[tuple[float, float, str]]] = {}
+                            for figure in extract_pdf_figures(filepath):
+                                try:
+                                    asset = registry.register_bytes(
+                                        course_id=course_id,
+                                        document_id=doc_id,
+                                        source_file=str(filepath.relative_to(course_dir)),
+                                        data=figure.data,
+                                        mime_type=figure.mime_type,
+                                        page=figure.page,
+                                        bbox=figure.bbox,
+                                        caption=figure.caption,
+                                        surrounding_text=figure.surrounding_text,
+                                        extraction_method="pymupdf",
+                                        width=figure.width,
+                                        height=figure.height,
+                                    )
+                                except (ValueError, OSError) as exc:
+                                    logger.warning(
+                                        "Could not register figure on page %d of %s: %s",
+                                        figure.page, filepath.name, exc,
+                                    )
+                                    continue
+                                description = figure.caption or figure.surrounding_text
+                                x0, y0, x1, y1 = figure.bbox
+                                figure_positions.append({
+                                    "page": figure.page,
+                                    "bbox": [x0, y0, x1, y1],
+                                    "asset_id": asset.asset_id,
+                                    "caption": figure.caption,
+                                    "surrounding_text": figure.surrounding_text,
+                                })
+                                label = f"Figure on page {figure.page}"
+                                # Include the visual's page coordinates in the
+                                # searchable representation. Chunk.page/location
+                                # retain the structural position; these anchors
+                                # let semantic retrieval distinguish multiple
+                                # figures on the same page.
+                                label += f" at PDF position x={x0:.0f}, y={y0:.0f}, right={x1:.0f}, bottom={y1:.0f}"
+                                if description:
+                                    label += f": {description}"
+                                label += f" [asset {asset.asset_id}]"
+                                figure_lines.setdefault(figure.page, []).append((y0, x0, label))
+
+                            pages_by_number = {page.page: page for page in pages if page.page is not None}
+                            for page_number, positioned_lines in figure_lines.items():
+                                lines = [line for _y, _x, line in sorted(positioned_lines)]
+                                page = pages_by_number.get(page_number)
+                                if page is None:
+                                    # Defensive fallback if an OCR engine did
+                                    # not return a page containing a figure.
+                                    from nano_notebooklm.types import PageInfo
+                                    page = PageInfo(text="", page=page_number)
+                                    pages.append(page)
+                                    pages_by_number[page_number] = page
+                                page.text = (page.text + "\n\n" if page.text else "") + "\n".join(lines)
+                        except Exception as exc:
+                            # A bad image should not discard otherwise usable
+                            # page text from the document.
+                            logger.warning("Figure extraction failed for %s: %s", filepath.name, exc)
                     if not pages:
                         skipped_files.append(filepath.name)
                         progress.advance(task)
@@ -508,6 +582,52 @@ class KBStore:
                         file_type=file_type,
                         course_id=course_id,
                         doc_id=doc_id,
+                    )
+                    # Keep an explicit ordered text/figure sequence alongside
+                    # the vector chunks. Text keeps its existing FAISS/BM25
+                    # chunk ID; figure placements retain page + PDF-space bbox
+                    # and point back to the searchable page chunk(s).
+                    sequence_events = [
+                        {
+                            "kind": "text",
+                            "page": chunk.page,
+                            "order": index,
+                            "chunk_id": chunk.chunk_id,
+                            "location": chunk.location,
+                        }
+                        for index, chunk in enumerate(chunks)
+                    ]
+                    page_chunk_ids: dict[int, list[str]] = {}
+                    for chunk in chunks:
+                        if chunk.page is not None:
+                            page_chunk_ids.setdefault(chunk.page, []).append(chunk.chunk_id)
+                    sequence_events.extend(
+                        {
+                            "kind": "figure",
+                            **figure,
+                            "search_chunk_ids": page_chunk_ids.get(figure["page"], []),
+                        }
+                        for figure in figure_positions
+                    )
+                    sequence_events.sort(key=lambda event: (
+                        int(event.get("page") or 0),
+                        0 if event["kind"] == "text" else 1,
+                        int(event.get("order") or 0)
+                        if event["kind"] == "text"
+                        else float((event.get("bbox") or [0, 0, 0, 0])[1]),
+                        float((event.get("bbox") or [0, 0, 0, 0])[0]),
+                    ))
+                    sequence_dir = course_artifacts / "sequences"
+                    sequence_dir.mkdir(parents=True, exist_ok=True)
+                    (sequence_dir / f"{doc_id}.json").write_text(
+                        json.dumps({
+                            "schema_version": 1,
+                            "course_id": course_id,
+                            "document_id": doc_id,
+                            "source_file": rel_path,
+                            "events": sequence_events,
+                        }, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
                     )
                     all_chunks.extend(chunks)
                     doc_ids.append(doc_id)

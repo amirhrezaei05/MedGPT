@@ -14,6 +14,7 @@ from nano_notebooklm.skills.exam_analyzer import ExamAnalyzerSkill
 from nano_notebooklm.skills.exam_prep import ExamPrepSkill
 from nano_notebooklm.skills.mastery_tracker import MasteryTrackerSkill
 from nano_notebooklm.skills.note_generator import NoteGeneratorSkill
+from nano_notebooklm.skills.pamphlet_generator import PamphletGeneratorSkill
 from nano_notebooklm.skills.qa_skill import QASkill
 from nano_notebooklm.skills.quiz_generator import QuizGeneratorSkill
 from nano_notebooklm.skills.report_generator import ReportGeneratorSkill
@@ -33,14 +34,16 @@ class Orchestrator:
         self.session = Session()
 
         # Register all skills
+        exam_prep = ExamPrepSkill(kb, router)
         self.skills: dict[str, Skill] = {
             "qa": QASkill(kb, router),
             "note_generator": NoteGeneratorSkill(kb, router),
             "quiz_generator": QuizGeneratorSkill(kb, router),
             "exam_analyzer": ExamAnalyzerSkill(kb, router),
-            "exam_prep": ExamPrepSkill(kb, router),
+            "exam_prep": exam_prep,
             "mastery_tracker": MasteryTrackerSkill(kb, router),
             "report_generator": ReportGeneratorSkill(kb, router),
+            "pamphlet_generator": PamphletGeneratorSkill(kb, router, exam_prep),
         }
 
     async def handle(self, user_message: str, course_filter: str | None = None) -> SkillResult:
